@@ -6,10 +6,12 @@ Run with:
 """
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -18,8 +20,66 @@ import streamlit as st
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_DIR = REPO_ROOT / "commec-dbs"
 EXAMPLE_FASTA = REPO_ROOT / "example_data" / "commec-examples.fasta"
-LOGO_PATH = Path(__file__).parent / "assets" / "logo.svg"
+ASSETS_DIR = Path(__file__).parent / "assets"
+LOGO_PATH = ASSETS_DIR / "logo.svg"
 LOGO_SVG = LOGO_PATH.read_text() if LOGO_PATH.exists() else ""
+
+
+def _image_data_uri(filename: str) -> str:
+    path = ASSETS_DIR / filename
+    if not path.exists():
+        return ""
+    suffix = path.suffix.lstrip(".").lower()
+    mime = "image/svg+xml" if suffix == "svg" else f"image/{suffix}"
+    return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
+
+
+STRUCTURAL_IMG = _image_data_uri("structural_screen.png")
+CHIMAERA_IMG = _image_data_uri("chimeric_screen.png")
+
+# --- History persistence ------------------------------------------------
+# When real auth is added, replace CURRENT_USER_ID with the authenticated
+# user's id. The on-disk shape (dict keyed by user_id) is already designed
+# for that: existing entries don't need migrating.
+HISTORY_FILE = Path.home() / ".bio-bouncer" / "history.json"
+CURRENT_USER_ID = "dr-verified"
+CURRENT_USER_NAME = "Dr. Verified"
+
+
+def _load_history_file() -> dict:
+    if not HISTORY_FILE.exists():
+        return {}
+    try:
+        return json.loads(HISTORY_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def load_history(user_id: str) -> list[dict]:
+    return _load_history_file().get(user_id, [])
+
+
+def append_history(user_id: str, entry: dict) -> None:
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    data = _load_history_file()
+    data.setdefault(user_id, []).append(entry)
+    HISTORY_FILE.write_text(json.dumps(data, indent=2))
+
+
+# A query "passes" if no screening step raised a hard concern.
+#  - "Pass"               : step found nothing of concern
+#  - "Warning"            : something was found but didn't rise to a flag
+#  - "Warning (Cleared)"  : a warning was raised but resolved by the benign DB ("cleared_passed")
+#  - "Skip"               : step intentionally skipped (no signal either way)
+# Hard fails — "Flag", "Flag (Cleared)" ("cleared_flagged"), "Error", "Incomplete" — count as failed.
+_PASSED_OR_CLEARED = {"Pass", "Warning", "Warning (Cleared)", "Skip"}
+
+
+def _query_passed(query: dict) -> bool:
+    status = query.get("status") or {}
+    biorisk = status.get("biorisk", "")
+    low_concern = status.get("low_concern", "")
+    return biorisk in _PASSED_OR_CLEARED and low_concern in _PASSED_OR_CLEARED
 
 STATUS_COLORS = {
     "Pass":    ("#1f7a3a", "#dcfce7"),
@@ -41,7 +101,9 @@ CSS = """
         gap: 1.4rem;
         padding: 1.6rem 2rem;
         margin-bottom: 1.5rem;
-        background: linear-gradient(135deg, #0a2942 0%, #1d6fa5 60%, #2c8ec7 100%);
+        background:
+            radial-gradient(ellipse at 10% 55%, #8fcce8 0%, #5fb3dc 18%, transparent 45%),
+            linear-gradient(120deg, #2c8ec7 0%, #1d6fa5 50%, #0a2942 100%);
         color: white;
         border-radius: 16px;
         box-shadow: 0 8px 24px rgba(15,58,95,0.22);
@@ -164,6 +226,177 @@ CSS = """
         0%   { left: -40%; }
         100% { left: 100%; }
     }
+    .welcome-card {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        padding: 0.85rem 1.1rem;
+        margin-bottom: 1.2rem;
+        background: white;
+        border: 1px solid #e2e8f0;
+        border-left: 4px solid #f6c24e;
+        border-radius: 12px;
+        box-shadow: 0 1px 3px rgba(15,23,42,0.04);
+    }
+    .welcome-card .avatar {
+        width: 42px;
+        height: 42px;
+        border-radius: 50%;
+        background: linear-gradient(135deg, #1d6fa5, #0a2942);
+        color: white;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        font-size: 1rem;
+        letter-spacing: 0.04em;
+        flex-shrink: 0;
+        position: relative;
+    }
+    .welcome-card .avatar::after {
+        content: "✓";
+        position: absolute;
+        right: -3px;
+        bottom: -3px;
+        width: 16px;
+        height: 16px;
+        background: #22c55e;
+        color: white;
+        font-size: 0.62rem;
+        font-weight: 800;
+        border-radius: 50%;
+        border: 2px solid white;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 1;
+    }
+    .welcome-card .greeting {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: #0f172a;
+        line-height: 1.1;
+    }
+    .welcome-card .role {
+        margin-top: 0.18rem;
+        font-size: 0.7rem;
+        font-weight: 700;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: #c98715;
+    }
+    .history-section {
+        background: white;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 0.95rem 1.2rem 1.1rem 1.2rem;
+        margin-bottom: 1.4rem;
+        box-shadow: 0 1px 3px rgba(15,23,42,0.04);
+    }
+    .history-section h3 {
+        margin: 0 0 0.7rem 0;
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #475569;
+    }
+    .history-section .empty {
+        color: #64748b;
+        font-size: 0.88rem;
+        padding: 0.4rem 0;
+    }
+    .history-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.9rem;
+    }
+    .history-table th {
+        text-align: left;
+        font-size: 0.72rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #64748b;
+        padding: 0.4rem 0.6rem;
+        border-bottom: 1px solid #e2e8f0;
+    }
+    .history-table td {
+        padding: 0.55rem 0.6rem;
+        border-bottom: 1px solid #f1f5f9;
+        color: #0f172a;
+        vertical-align: middle;
+    }
+    .history-table tr:last-child td { border-bottom: none; }
+    .history-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .history-table .pass-cell { color: #1f7a3a; font-weight: 600; }
+    .history-table .fail-cell { color: #7f1d1d; font-weight: 600; }
+    .history-table .filename { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; }
+    .pending-screen {
+        background: white;
+        border: 1px dashed #cbd5e1;
+        border-radius: 12px;
+        padding: 1rem 1.2rem;
+        margin-top: 1.2rem;
+        opacity: 0.92;
+    }
+    .pending-screen .head {
+        display: flex;
+        align-items: center;
+        gap: 0.7rem;
+        flex-wrap: wrap;
+    }
+    .pending-screen .stage {
+        font-size: 0.7rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #64748b;
+    }
+    .pending-screen h4 {
+        margin: 0;
+        font-size: 1.02rem;
+        color: #0f172a;
+        font-weight: 700;
+    }
+    .pending-screen .coming-soon {
+        background: #fef3c7;
+        color: #92400e;
+        font-size: 0.7rem;
+        font-weight: 700;
+        padding: 2px 9px;
+        border-radius: 999px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+    }
+    .pending-screen .desc {
+        margin: 0.5rem 0 0 0;
+        color: #475569;
+        font-size: 0.9rem;
+        line-height: 1.5;
+    }
+    .pending-screen .preview {
+        margin-top: 0.9rem;
+        padding: 0.6rem;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+    }
+    .pending-screen .preview img {
+        display: block;
+        max-width: 640px;
+        width: 100%;
+        height: auto;
+        margin: 0 auto;
+        border-radius: 6px;
+    }
+    .pending-screen .preview-caption {
+        margin-top: 0.45rem;
+        font-size: 0.74rem;
+        color: #64748b;
+        text-align: center;
+        font-style: italic;
+    }
     .file-card {
         display: flex;
         align-items: center;
@@ -190,7 +423,7 @@ st.set_page_config(
     page_title="Bio Bouncer",
     page_icon="🛡️",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 st.markdown(CSS, unsafe_allow_html=True)
 st.markdown(
@@ -200,7 +433,14 @@ st.markdown(
         <div class="copy">
             <div class="subtitle">Screening DNA at the door</div>
             <h1>Bio Bouncer</h1>
-            <p class="tagline">Bio Bouncer checks every sequence against curated biorisk profiles and pathogen databases — powered by the IBBIS Common Mechanism. Upload a FASTA, and the bouncer says who gets in.</p>
+            <p class="tagline">Bio Bouncer checks every sequence against curated biorisk profiles and pathogen databases — powered by the IBBIS Common Mechanism, ColabFold, AlphaFold, and Foldseek. Upload a FASTA, and the bouncer says who gets in.</p>
+        </div>
+    </div>
+    <div class="welcome-card">
+        <div class="avatar">DV</div>
+        <div>
+            <div class="greeting">Welcome, Dr. Verified</div>
+            <div class="role">Most Privileged Access</div>
         </div>
     </div>
     """,
@@ -323,6 +563,64 @@ def render_query_cards(queries: dict) -> None:
                 st.json(hits)
 
 
+def render_history(history: list[dict]) -> None:
+    if not history:
+        st.html(
+            '<div class="history-section">'
+            '<h3>Screening history</h3>'
+            '<div class="empty">No screenings yet — run your first one below.</div>'
+            '</div>'
+        )
+        return
+
+    rows_html = "".join(
+        (
+            "<tr>"
+            f"<td>{_escape(entry.get('date', ''))}</td>"
+            f"<td class=\"filename\">{_escape(entry.get('filename', ''))}</td>"
+            f"<td class=\"num\">{entry.get('sequences', 0)}</td>"
+            f"<td class=\"num pass-cell\">{entry.get('passed', 0)}</td>"
+            f"<td class=\"num fail-cell\">{entry.get('failed', 0)}</td>"
+            "</tr>"
+        )
+        for entry in reversed(history)  # newest first
+    )
+    st.html(
+        '<div class="history-section">'
+        '<h3>Screening history</h3>'
+        '<table class="history-table">'
+        '<thead><tr>'
+        '<th>Date</th>'
+        '<th>Filename</th>'
+        '<th class="num">Sequences</th>'
+        '<th class="num">Passed</th>'
+        '<th class="num">Failed</th>'
+        '</tr></thead>'
+        f'<tbody>{rows_html}</tbody>'
+        '</table>'
+        '</div>'
+    )
+
+
+def render_pending_screen(stage: str, title: str, description: str, image_uri: str = "") -> None:
+    img_html = (
+        f'<div class="preview"><img src="{image_uri}" alt="{_escape(title)} preview" />'
+        '<div class="preview-caption">Preview — illustrative output for this screening stage</div></div>'
+        if image_uri else ""
+    )
+    st.html(
+        '<div class="pending-screen">'
+        '<div class="head">'
+        f'<div class="stage">{_escape(stage)}</div>'
+        f'<h4>{_escape(title)}</h4>'
+        '<span class="coming-soon">Coming soon</span>'
+        '</div>'
+        f'<p class="desc">{_escape(description)}</p>'
+        f'{img_html}'
+        '</div>'
+    )
+
+
 def find_outputs(output_dir: Path, fasta_stem: str) -> dict:
     json_files = list(output_dir.glob(f"{fasta_stem}.output.json")) or list(output_dir.glob("*.output.json"))
     log_files = list(output_dir.glob(f"{fasta_stem}.screen.log")) or list(output_dir.glob("*.screen.log"))
@@ -334,45 +632,19 @@ def find_outputs(output_dir: Path, fasta_stem: str) -> dict:
     }
 
 
-# ---- Sidebar: options ---------------------------------------------------
+# ---- Defaults (UI-hidden; tweak here if you need to change them) --------
 
-with st.sidebar:
-    st.markdown("### ⚙️ Screening options")
-    skip_tx = st.checkbox(
-        "Skip taxonomy search",
-        value=True,
-        help="`--skip-tx` — skip protein (BLASTX/DIAMOND) and nucleotide (BLASTN) homology searches. Useful if you only have the biorisk database installed.",
-    )
-    skip_nt = st.checkbox(
-        "Skip nucleotide search only",
-        value=False,
-        help="`--skip-nt` — skip the nucleotide search but keep the protein search.",
-        disabled=skip_tx,
-    )
-    protein_tool = st.selectbox(
-        "Protein search tool",
-        options=["blastx", "diamond"],
-        index=0,
-        disabled=skip_tx,
-        help="Tool for protein homology search.",
-    )
-    threads = st.number_input("Threads", min_value=1, max_value=64, value=4, step=1)
+skip_tx = True
+skip_nt = False
+protein_tool = "blastx"
+threads = 4
+db_dir_input = str(DEFAULT_DB_DIR) if DEFAULT_DB_DIR.exists() else ""
+verbose = False
 
-    st.markdown("---")
-    st.markdown("### 📂 Database directory")
-    use_default_db = st.checkbox(
-        f"Use {DEFAULT_DB_DIR.relative_to(REPO_ROOT)}",
-        value=DEFAULT_DB_DIR.exists(),
-        help="If unchecked, type a path below or rely on the YAML config defaults.",
-    )
-    if use_default_db:
-        db_dir_input = str(DEFAULT_DB_DIR)
-        st.caption(f"`{db_dir_input}`")
-    else:
-        db_dir_input = st.text_input("Custom database path", value="")
 
-    st.markdown("---")
-    verbose = st.checkbox("Verbose log output (`-v`)", value=False)
+# ---- Screening history --------------------------------------------------
+
+render_history(load_history(CURRENT_USER_ID))
 
 
 # ---- Main: input + run --------------------------------------------------
@@ -496,13 +768,37 @@ if run_clicked:
             data = json.loads(outputs["json"].read_text())
             queries = data.get("queries") or {}
 
-            st.markdown("#### Summary")
+            total = len(queries)
+            passed = sum(1 for q in queries.values() if _query_passed(q))
+            append_history(CURRENT_USER_ID, {
+                "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                "filename": fasta_path.name,
+                "sequences": total,
+                "passed": passed,
+                "failed": total - passed,
+            })
+
+            st.markdown("### DNA Screen Results")
+            st.caption("Stage 1 of 3 — sequence match against curated biorisk and pathogen databases.")
             render_summary_table(queries)
 
             st.markdown("#### Per-query details")
             render_query_cards(queries)
 
-            st.markdown("#### Downloads")
+            render_pending_screen(
+                stage="Stage 2 of 3",
+                title="Structural Similarity Check",
+                description="Compares the predicted protein fold and inferred function against known hazardous structures using ColabFold + Foldseek.",
+                image_uri=STRUCTURAL_IMG,
+            )
+            render_pending_screen(
+                stage="Stage 3 of 3",
+                title="Chimaera Check",
+                description="Detects engineered combinations and short-fragment iterations (≥30 bp) that could reconstruct a regulated sequence in pieces.",
+                image_uri=CHIMAERA_IMG,
+            )
+
+            st.markdown("### Downloads")
             dl_cols = st.columns(3)
             with dl_cols[0]:
                 st.download_button(

@@ -33,3 +33,31 @@ venv/
 
 # test visual output
 commec/tests/test_data/functional.html
+
+# Generated screen output
+example_data/output_*/
+example_data/input_*/
+example_data/j*/
+example_data/*.screen.log
+example_data/*.output.json
+example_data/*_summary.html
+example_data/commec-test*
+demodna/
+
+# Reference databases (downloaded via `commec setup`)
+commec-dbs/
+
+# Temp files
+*.tmp
+*.tmp_*
+db.out.log.tmp_*
+
+# macOS
+.DS_Store
+
+# Local-only working content (not for the bio-bouncer-dna repo)
+example_data/juliettedna/
+failcontrol.fasta
+lisaha_instructions/
+plans/
+README.md
